@@ -56,29 +56,47 @@ function cols(it) {
   </div>`;
 }
 
-const opened = new Set(JSON.parse(localStorage.getItem('budget_open') || '[]'));
-
 function render(model, note) {
   const app = document.getElementById('app');
+  const map = {};
   let h = '';
   if (model.total) {
     h += `<div class="card hero"><div class="label">Можно потратить сейчас</div>
       <div class="big ${cls(model.total.now)}">${money(model.total.now)}</div>${cols(model.total)}
       ${model.perDay != null ? `<div class="label" style="margin-top:8px">В день до конца месяца: <b>${money(model.perDay)}</b></div>` : ''}</div>`;
   }
-  model.groups.forEach((g, i) => {
-    h += `<div class="card group ${opened.has(g.name) ? 'open' : ''}" data-g="${esc(g.name)}">
-      <div class="ghead"><div class="gname"><span>${esc(g.name)}</span><span class="arrow">›</span></div>${cols(g)}</div>
-      <div class="cats">${g.cats.map(c => `<div class="cat"><div class="cname">${esc(c.name)}</div>${cols(c)}</div>`).join('')}</div></div>`;
+  let opts = '<option value="">Выберите группу или категорию…</option><optgroup label="Группы">';
+  model.groups.forEach(g => { const k = 'g:' + g.name; map[k] = { item: g, kind: 'Группа', group: g }; opts += `<option value="${esc(k)}">${esc(g.name)}</option>`; });
+  opts += '</optgroup>';
+  model.groups.forEach(g => {
+    if (!g.cats.length) return;
+    opts += `<optgroup label="${esc(g.name)}">`;
+    g.cats.forEach(c => { const k = 'c:' + g.name + '|' + c.name; map[k] = { item: c, kind: 'Категория · ' + g.name }; opts += `<option value="${esc(k)}">${esc(c.name)}</option>`; });
+    opts += '</optgroup>';
   });
-  h += `<div class="status">${note}</div>`;
+  h += `<div class="card"><select id="pick">${opts}</select></div><div id="detail"></div><div class="status">${note}</div>`;
   app.innerHTML = h;
-  app.querySelectorAll('.group').forEach(el => el.querySelector('.ghead').addEventListener('click', () => {
-    el.classList.toggle('open');
-    const n = el.dataset.g;
-    el.classList.contains('open') ? opened.add(n) : opened.delete(n);
-    localStorage.setItem('budget_open', JSON.stringify([...opened]));
-  }));
+
+  const pick = document.getElementById('pick'), detail = document.getElementById('detail');
+  function show() {
+    const e = map[pick.value];
+    localStorage.setItem('budget_sel', pick.value);
+    if (!e) { detail.innerHTML = ''; return; }
+    const it = e.item;
+    let d = `<div class="card"><div class="label">${esc(e.kind)}</div><div class="dname">${esc(it.name)}</div>
+      <div class="label">Можно потратить сейчас</div><div class="big ${cls(it.now)}">${money(it.now)}</div>
+      <div class="cols2"><div><div class="l">До конца мес.</div><div class="v ${cls(it.end)}">${money(it.end)}</div></div>
+      <div><div class="l">Потрачено в этом мес.</div><div class="v">${money(it.spent)}</div></div></div></div>`;
+    if (e.group && e.group.cats.length) {
+      d += `<div class="card"><div class="label">Категории группы</div>` + e.group.cats.map(c =>
+        `<div class="catrow" data-k="${esc('c:' + e.group.name + '|' + c.name)}"><span>${esc(c.name)}</span><span class="${cls(c.now)}">${money(c.now)}</span></div>`).join('') + '</div>';
+    }
+    detail.innerHTML = d;
+    detail.querySelectorAll('.catrow').forEach(el => el.onclick = () => { pick.value = el.dataset.k; show(); window.scrollTo(0, 0); });
+  }
+  pick.value = map[localStorage.getItem('budget_sel')] ? localStorage.getItem('budget_sel') : '';
+  pick.onchange = show;
+  show();
 }
 
 function when(ts) {
