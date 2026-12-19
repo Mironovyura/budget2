@@ -60,10 +60,14 @@ function render(model, note) {
   const app = document.getElementById('app');
   const map = {};
   let h = '';
+  const over = [];
+  model.groups.forEach(g => g.cats.forEach(c => { if (c.now != null && c.now < 0) over.push({ g: g.name, c, sum: -c.now }); }));
   if (model.total) {
-    h += `<div class="card hero"><div class="label">Можно потратить сейчас</div>
-      <div class="big ${cls(model.total.now)}">${money(model.total.now)}</div>${cols(model.total)}
-      ${model.perDay != null ? `<div class="label" style="margin-top:8px">В день до конца месяца: <b>${money(model.perDay)}</b></div>` : ''}</div>`;
+    h += `<div class="card hero"><div class="label">Потрачено в этом месяце</div>
+      <div class="big">${money(model.total.spent)}</div>
+      ${model.perDay != null ? `<div class="label">В день до конца месяца: <b>${money(model.perDay)}</b></div>` : ''}
+      ${over.length ? `<div class="over"><div class="overh">Превышено: ${money(over.reduce((a, o) => a + o.sum, 0))}</div>` +
+        over.map(o => `<div class="catrow exrow" data-k="${esc('c:' + o.g + '|' + o.c.name)}"><span>${esc(o.c.name)}</span><span class="neg">${money(o.sum)}</span></div>`).join('') + '</div>' : ''}</div>`;
   }
   let opts = '<option value="">Выберите группу или категорию…</option><optgroup label="Группы">';
   model.groups.forEach(g => { const k = 'g:' + g.name; map[k] = { item: g, kind: 'Группа', group: g }; opts += `<option value="${esc(k)}">${esc(g.name)}</option>`; });
@@ -96,6 +100,7 @@ function render(model, note) {
   }
   pick.value = map[localStorage.getItem('budget_sel')] ? localStorage.getItem('budget_sel') : '';
   pick.onchange = show;
+  app.querySelectorAll('.exrow').forEach(el => el.onclick = () => { pick.value = el.dataset.k; show(); });
   show();
 }
 
