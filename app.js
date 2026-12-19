@@ -1,5 +1,6 @@
 // Семейный бюджет: читает опубликованный CSV листа «Приложение» и показывает остатки.
-const LS_URL = 'budget_csv_url', LS_DATA = 'budget_data', LS_TIME = 'budget_time';
+const LS_URL = 'budget_csv_url', LS_DATA = 'budget_data', LS_TIME = 'budget_time', LS_SCRIPT = 'budget_script', LS_TOKEN = 'budget_token';
+let currentModel = null;
 
 function parseCSV(text) {
   const rows = []; let row = [], f = '', q = false;
@@ -57,6 +58,7 @@ function cols(it) {
 }
 
 function render(model, note) {
+  currentModel = model;
   const app = document.getElementById('app');
   const map = {};
   let h = '';
@@ -109,15 +111,32 @@ function when(ts) {
   return `${p(d.getDate())}.${p(d.getMonth() + 1)} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
-async function load() {
+const scriptMode = () => !!(localStorage.getItem(LS_SCRIPT) && localStorage.getItem(LS_TOKEN));
+
+async function fetchRows() {
+  if (scriptMode()) {
+    const u = localStorage.getItem(LS_SCRIPT), t = localStorage.getItem(LS_TOKEN);
+    const r = await fetch(u + (u.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(t) + '&t=' + Date.now(), { cache: 'no-store' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error === 'token' ? 'Неверный пароль' : 'Ошибка скрипта');
+    return j.rows;
+  }
   const url = localStorage.getItem(LS_URL);
-  if (!url) { openSetup(); document.getElementById('app').innerHTML = '<div class="status">Укажите источник данных (⚙)</div>'; return; }
+  const r = await fetch(url + (url.includes('?') ? '&' : '?') + 't=' + Date.now(), { cache: 'no-store' });
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return parseCSV(await r.text());
+}
+
+async function load() {
+  document.getElementById('add').style.display = scriptMode() ? '' : 'none';
+  if (!scriptMode() && !localStorage.getItem(LS_URL)) {
+    openSetup(); document.getElementById('app').innerHTML = '<div class="status">Укажите источник данных (⚙)</div>'; return;
+  }
   const cached = localStorage.getItem(LS_DATA);
   if (cached) render(buildModel(JSON.parse(cached)), 'Обновление…');
   try {
-    const r = await fetch(url + (url.includes('?') ? '&' : '?') + 't=' + Date.now(), { cache: 'no-store' });
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    const rows = parseCSV(await r.text());
+    const rows = await fetchRows();
     if (!rows.length || rows[0][0] !== 'Тип') throw new Error('Не тот лист: нужен лист «Приложение»');
     localStorage.setItem(LS_DATA, JSON.stringify(rows)); localStorage.setItem(LS_TIME, Date.now());
     render(buildModel(rows), 'Обновлено ' + when(Date.now()));
@@ -127,21 +146,71 @@ async function load() {
   }
 }
 
+const $ = id => document.getElementById(id);
+const show_ = (id, on) => $(id).classList[on ? 'add' : 'remove']('show');
+
 function openSetup() {
-  document.getElementById('url').value = localStorage.getItem(LS_URL) || '';
-  document.getElementById('seterr').textContent = '';
-  document.getElementById('setup').classList.add('show');
+  $('script').value = localStorage.getItem(LS_SCRIPT) || '';
+  $('token').value = localStorage.getItem(LS_TOKEN) || '';
+  $('url').value = localStorage.getItem(LS_URL) || '';
+  $('seterr').textContent = '';
+  show_('setup', true);
+}
+
+function openAdd() {
+  if (!currentModel) return;
+  const last = localStorage.getItem('budget_lastcat') || '';
+  let o = '<option value="">Выберите категорию…</option>';
+  currentModel.groups.forEach(g => {
+    if (!g.cats.length) return;
+    o += `<optgroup label="${esc(g.name)}">` + g.cats.map(c => `<option value="${esc(c.name)}"${c.name === last ? ' selected' : ''}>${esc(c.name)}</option>`).join('') + '</optgroup>';
+  });
+  $('ac').innerHTML = o;
+  $('ad').value = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  $('aa').value = ''; $('am').value = ''; $('adderr').textContent = '';
+  show_('addp', true);
+  setTimeout(() => $('aa').focus(), 50);
+}
+
+async function submitExpense() {
+  const category = $('ac').value, date = $('ad').value, amount = parseFloat($('aa').value.replace(',', '.'));
+  const err = $('adderr');
+  if (!category) { err.textContent = 'Выберите категорию'; return; }
+  if (!date) { err.textContent = 'Укажите дату'; return; }
+  if (!(amount > 0)) { err.textContent = 'Введите сумму больше нуля'; return; }
+  const btn = $('addsave'); btn.disabled = true; err.textContent = 'Отправка…';
+  let sentNote = 'Расход добавлен';
+  try {
+    const r = await fetch(localStorage.getItem(LS_SCRIPT), { method: 'POST',
+      body: JSON.stringify({ token: localStorage.getItem(LS_TOKEN), date, category, amount, comment: $('am').value.trim() }) });
+    const j = await r.json();
+    if (!j.ok) throw new Error({ token: 'Неверный пароль', category: 'Категория не найдена в таблице', amount: 'Неверная сумма', date: 'Неверная дата', full: 'Лист «Расходы» заполнен' }[j.error] || 'Ошибка скрипта');
+  } catch (e) {
+    if (!(e instanceof TypeError)) { err.textContent = e instanceof SyntaxError ? 'Ответ скрипта не распознан: проверьте доступ «Все» в развёртывании' : e.message; btn.disabled = false; return; }
+    sentNote = 'Отправлено, проверьте цифры';   // ответ прочитать не удалось, но запрос ушёл
+  }
+  localStorage.setItem('budget_lastcat', category);
+  btn.disabled = false; show_('addp', false);
+  await new Promise(r => setTimeout(r, 1200));
+  await load();
+  const st = document.querySelector('.status'); if (st) st.textContent = sentNote + ' · ' + st.textContent;
 }
 
 if (typeof document !== 'undefined') {
-  document.getElementById('gear').onclick = openSetup;
-  document.getElementById('refresh').onclick = load;
-  document.getElementById('cancel').onclick = () => document.getElementById('setup').classList.remove('show');
-  document.getElementById('save').onclick = () => {
-    const v = document.getElementById('url').value.trim();
-    if (!/^https:\/\/docs\.google\.com\/.+output=csv/.test(v)) { document.getElementById('seterr').textContent = 'Нужна ссылка на опубликованный CSV (в конце output=csv)'; return; }
-    localStorage.setItem(LS_URL, v); localStorage.removeItem(LS_DATA);
-    document.getElementById('setup').classList.remove('show'); load();
+  $('gear').onclick = openSetup;
+  $('refresh').onclick = load;
+  $('add').onclick = openAdd;
+  $('cancel').onclick = () => show_('setup', false);
+  $('addcancel').onclick = () => show_('addp', false);
+  $('addsave').onclick = submitExpense;
+  $('save').onclick = () => {
+    const sc = $('script').value.trim(), tk = $('token').value.trim(), v = $('url').value.trim();
+    if (sc && !/^https:\/\/script\.google\.com\/.+\/exec/.test(sc)) { $('seterr').textContent = 'Ссылка скрипта должна заканчиваться на /exec'; return; }
+    if (sc && !tk) { $('seterr').textContent = 'Введите пароль скрипта'; return; }
+    if (!sc && !/^https:\/\/docs\.google\.com\/.+output=csv/.test(v)) { $('seterr').textContent = 'Укажите ссылку скрипта и пароль либо ссылку на CSV'; return; }
+    localStorage.setItem(LS_SCRIPT, sc); localStorage.setItem(LS_TOKEN, tk); localStorage.setItem(LS_URL, v);
+    localStorage.removeItem(LS_DATA);
+    show_('setup', false); load();
   };
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
   load();
